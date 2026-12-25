@@ -1,0 +1,56 @@
+name: mini-morning-brief
+
+x-database-url: &database-url
+  DATABASE_URL: postgresql://${POSTGRES_USER:-brief}:${POSTGRES_PASSWORD:-brief}@db:5432/${POSTGRES_DB:-brief}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-brief}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-brief}
+      POSTGRES_DB: ${POSTGRES_DB:-brief}
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      # -h forces TCP: during first-time setup PostgreSQL answers only on its local socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: ./api
+    image: mini-morning-brief-api
+    command: ["npm", "run", "migrate"]
+    environment: *database-url
+    depends_on:
+      db: { condition: service_healthy }
+
+  import:
+    build: ./importer
+    command: ["/data/sample_prices.csv"]
+    environment: *database-url
+    volumes: ["./data:/data:ro"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  api:
+    # Built by the migrate service, which always runs first.
+    image: mini-morning-brief-api
+    pull_policy: never
+    environment:
+      <<: *database-url
+      PORT: "4000"
+    ports: ["127.0.0.1:${API_PORT:-4000}:4000"]
+    depends_on:
+      import: { condition: service_completed_successfully }
+
+  web:
+    build: ./web
+    environment:
+      API_URL: http://api:4000
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    depends_on: [api]
+
+volumes:
+  db-data:
